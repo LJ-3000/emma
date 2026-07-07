@@ -24,9 +24,9 @@ const managementPrefix = "/_mockapi/"
 
 // Handler holds the dependencies for all HTTP handlers.
 type Handler struct {
-	repo   domain.RouteRepository
-	cache  *cache.CachedRepository // nil if not using cached mode
-	cfg    *config.Config
+	repo  domain.RouteRepository
+	cache *cache.CachedRepository // nil if not using cached mode
+	cfg   *config.Config
 }
 
 // New creates a new Handler.
@@ -37,6 +37,9 @@ func New(repo domain.RouteRepository, cached *cache.CachedRepository, cfg *confi
 // Router returns an http.Handler that routes requests to the appropriate handler.
 func (h *Handler) Router() http.Handler {
 	mux := http.NewServeMux()
+
+	// Health check
+	mux.HandleFunc("/healthcheck", h.handleHealthcheck)
 
 	// Management API
 	mux.HandleFunc("/_mockapi/routes/bulk", h.handleBulk)
@@ -50,6 +53,16 @@ func (h *Handler) Router() http.Handler {
 	mux.HandleFunc("/", h.handlePublicMock)
 
 	return mux
+}
+
+func (h *Handler) handleHealthcheck(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	default:
+		w.Header().Set("Allow", "GET, HEAD")
+		problem.Write(w, problem.New(http.StatusMethodNotAllowed, "Method Not Allowed", ""))
+	}
 }
 
 // --- Route Management Handlers ---
@@ -932,9 +945,9 @@ func (h *Handler) handlePublicMock(w http.ResponseWriter, r *http.Request) {
 	} else {
 		// Diagnostic 404
 		resp := map[string]string{
-			"error":   "no matching mock route found",
-			"method":  method,
-			"path":    decodedPath,
+			"error":  "no matching mock route found",
+			"method": method,
+			"path":   decodedPath,
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
@@ -967,6 +980,12 @@ func (h *Handler) validateAndPrepareRoute(input *domain.RouteInput) (*domain.Rou
 
 	method := strings.ToUpper(input.Method)
 	path := input.Path
+	if !isKnownRouteMethod(method) {
+		return nil, problem.BadRequest("method must be one of GET, HEAD, OPTIONS, POST, PUT, PATCH, DELETE")
+	}
+	if !strings.HasPrefix(path, "/") {
+		return nil, problem.BadRequest("path must start with /")
+	}
 
 	// Reject reserved prefix
 	if strings.HasPrefix(path, "/_mockapi/") || path == "/_mockapi" {
@@ -1016,6 +1035,15 @@ func (h *Handler) validateAndPrepareRoute(input *domain.RouteInput) (*domain.Rou
 	return route, nil
 }
 
+func isKnownRouteMethod(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	default:
+		return false
+	}
+}
+
 func (h *Handler) invalidateCache(method, path string, bodyHash []byte) {
 	if h.cache != nil {
 		h.cache.InvalidateRoute(method, path, bodyHash)
@@ -1039,17 +1067,13 @@ func (h *Handler) logRequest(r *http.Request, method, decodedPath string, body [
 	}
 
 	if h.cfg.LogRequestHeaders {
-		var headers strings.Builder
-		for name, values := range r.Header {
-			for _, v := range values {
-				headers.WriteString(name)
-				headers.WriteString(": ")
-				headers.WriteString(v)
-				headers.WriteByte('\n')
-			}
+		headers, err := json.Marshal(r.Header)
+		if err != nil {
+			log.Printf("ERROR marshaling request headers: %v", err)
+		} else {
+			s := string(headers)
+			logEntry.RequestHeaders = &s
 		}
-		s := headers.String()
-		logEntry.RequestHeaders = &s
 	}
 
 	if len(body) > 0 {

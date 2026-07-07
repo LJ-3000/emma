@@ -5,8 +5,9 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net/url"
+	"strconv"
 	"strings"
-	"time"
 
 	"github.com/LJ-3000/emma/internal/domain"
 	_ "github.com/lib/pq"
@@ -18,8 +19,13 @@ type Repository struct {
 }
 
 // New creates a new Postgres-backed repository.
-func New(databaseURL string) (*Repository, error) {
-	db, err := sql.Open("postgres", databaseURL)
+func New(databaseURL, username, password string) (*Repository, error) {
+	connectionString, err := databaseURLWithCredentials(databaseURL, username, password)
+	if err != nil {
+		return nil, err
+	}
+
+	db, err := sql.Open("postgres", connectionString)
 	if err != nil {
 		return nil, fmt.Errorf("opening database: %w", err)
 	}
@@ -27,6 +33,25 @@ func New(databaseURL string) (*Repository, error) {
 		return nil, fmt.Errorf("connecting to database: %w", err)
 	}
 	return &Repository{db: db}, nil
+}
+
+func databaseURLWithCredentials(databaseURL, username, password string) (string, error) {
+	if username == "" && password == "" {
+		return databaseURL, nil
+	}
+
+	u, err := url.Parse(databaseURL)
+	if err != nil {
+		return "", fmt.Errorf("parsing database URL: %w", err)
+	}
+
+	if password == "" {
+		u.User = url.User(username)
+	} else {
+		u.User = url.UserPassword(username, password)
+	}
+
+	return u.String(), nil
 }
 
 // Close closes the database connection.
@@ -143,38 +168,66 @@ func (t *txRepository) Rollback() error { return t.tx.Rollback() }
 
 // --- Shared query implementations ---
 
-const routeColumns = `id, method, path, body_matcher, body_matcher_content_type, body_hash,
-	enabled, response_status, response_headers, response_body, created_at, updated_at`
+const routeColumns = `rr.id, rr.method, rr.path, rr.body_matcher, rr.body_matcher_content_type, rr.body_hash,
+	rr.enabled, rs.status, rs.headers, rs.body, rr.created_at, GREATEST(rr.updated_at, rs.updated_at)`
 
-func scanRoute(row interface{ Scan(dest ...interface{}) error }) (*domain.Route, error) {
+const routeJoin = `route_requests rr JOIN route_responses rs ON rs.route_request_id = rr.id`
+
+func scanRoute(row interface {
+	Scan(dest ...interface{}) error
+}) (*domain.Route, error) {
 	var r domain.Route
+	var bodyMatcher []byte
+	var bodyMatcherContentType sql.NullString
+	var responseBody []byte
 	err := row.Scan(
-		&r.ID, &r.Method, &r.Path, &r.BodyMatcher, &r.BodyMatcherContentType,
+		&r.ID, &r.Method, &r.Path, &bodyMatcher, &bodyMatcherContentType,
 		&r.BodyHash, &r.Enabled, &r.ResponseStatus, &r.ResponseHeaders,
-		&r.ResponseBody, &r.CreatedAt, &r.UpdatedAt,
+		&responseBody, &r.CreatedAt, &r.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
 	}
+	if bodyMatcher != nil {
+		s := string(bodyMatcher)
+		r.BodyMatcher = &s
+	}
+	if bodyMatcherContentType.Valid {
+		r.BodyMatcherContentType = &bodyMatcherContentType.String
+	}
+	r.ResponseBody = string(responseBody)
 	return &r, nil
 }
 
+func optionalStringBytes(s *string) interface{} {
+	if s == nil {
+		return nil
+	}
+	return []byte(*s)
+}
+
 func createRoute(ctx context.Context, q queryable, route *domain.Route) (*domain.Route, error) {
-	now := time.Now().UTC()
 	row := q.QueryRowContext(ctx, `
-		INSERT INTO mock_routes (method, path, body_matcher, body_matcher_content_type, body_hash,
-			enabled, response_status, response_headers, response_body, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-		RETURNING `+routeColumns,
-		route.Method, route.Path, route.BodyMatcher, route.BodyMatcherContentType,
+		WITH inserted_request AS (
+			INSERT INTO route_requests (method, path, body_matcher, body_matcher_content_type, body_hash, enabled)
+			VALUES ($1, $2, $3, $4, $5, $6)
+			RETURNING *
+		), inserted_response AS (
+			INSERT INTO route_responses (route_request_id, status, headers, body)
+			SELECT id, $7, $8, $9 FROM inserted_request
+			RETURNING *
+		)
+		SELECT `+routeColumns+` FROM inserted_request rr
+		JOIN inserted_response rs ON rs.route_request_id = rr.id`,
+		route.Method, route.Path, optionalStringBytes(route.BodyMatcher), route.BodyMatcherContentType,
 		route.BodyHash, route.Enabled, route.ResponseStatus, route.ResponseHeaders,
-		route.ResponseBody, now, now,
+		[]byte(route.ResponseBody),
 	)
 	return scanRoute(row)
 }
 
 func getRoute(ctx context.Context, q queryable, id string) (*domain.Route, error) {
-	row := q.QueryRowContext(ctx, `SELECT `+routeColumns+` FROM mock_routes WHERE id = $1`, id)
+	row := q.QueryRowContext(ctx, `SELECT `+routeColumns+` FROM `+routeJoin+` WHERE rr.id = $1`, id)
 	r, err := scanRoute(row)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -188,26 +241,26 @@ func listRoutes(ctx context.Context, q queryable, filter domain.RouteFilter) ([]
 	argN := 1
 
 	if filter.Enabled != nil {
-		where = append(where, fmt.Sprintf("enabled = $%d", argN))
+		where = append(where, fmt.Sprintf("rr.enabled = $%d", argN))
 		args = append(args, *filter.Enabled)
 		argN++
 	}
 	if filter.Method != nil {
-		where = append(where, fmt.Sprintf("method = $%d", argN))
+		where = append(where, fmt.Sprintf("rr.method = $%d", argN))
 		args = append(args, *filter.Method)
 		argN++
 	}
 	if filter.Path != nil {
-		where = append(where, fmt.Sprintf("path = $%d", argN))
+		where = append(where, fmt.Sprintf("rr.path = $%d", argN))
 		args = append(args, *filter.Path)
 		argN++
 	}
 
-	query := "SELECT " + routeColumns + " FROM mock_routes"
+	query := "SELECT " + routeColumns + " FROM " + routeJoin
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
 	}
-	query += " ORDER BY created_at DESC"
+	query += " ORDER BY rr.created_at DESC"
 
 	limit := filter.Limit
 	if limit <= 0 {
@@ -234,17 +287,24 @@ func listRoutes(ctx context.Context, q queryable, filter domain.RouteFilter) ([]
 }
 
 func updateRoute(ctx context.Context, q queryable, id string, route *domain.Route) (*domain.Route, error) {
-	now := time.Now().UTC()
 	row := q.QueryRowContext(ctx, `
-		UPDATE mock_routes SET
-			method = $2, path = $3, body_matcher = $4, body_matcher_content_type = $5,
-			body_hash = $6, enabled = $7, response_status = $8, response_headers = $9,
-			response_body = $10, updated_at = $11
-		WHERE id = $1
-		RETURNING `+routeColumns,
-		id, route.Method, route.Path, route.BodyMatcher, route.BodyMatcherContentType,
+		WITH updated_request AS (
+			UPDATE route_requests SET
+				method = $2, path = $3, body_matcher = $4, body_matcher_content_type = $5,
+				body_hash = $6, enabled = $7
+			WHERE id = $1
+			RETURNING *
+		), updated_response AS (
+			UPDATE route_responses SET
+				status = $8, headers = $9, body = $10
+			WHERE route_request_id = $1
+			RETURNING *
+		)
+		SELECT `+routeColumns+` FROM updated_request rr
+		JOIN updated_response rs ON rs.route_request_id = rr.id`,
+		id, route.Method, route.Path, optionalStringBytes(route.BodyMatcher), route.BodyMatcherContentType,
 		route.BodyHash, route.Enabled, route.ResponseStatus, route.ResponseHeaders,
-		route.ResponseBody, now,
+		[]byte(route.ResponseBody),
 	)
 	r, err := scanRoute(row)
 	if err == sql.ErrNoRows {
@@ -254,7 +314,7 @@ func updateRoute(ctx context.Context, q queryable, id string, route *domain.Rout
 }
 
 func deleteRoute(ctx context.Context, q queryable, id string) error {
-	result, err := q.ExecContext(ctx, `DELETE FROM mock_routes WHERE id = $1`, id)
+	result, err := q.ExecContext(ctx, `DELETE FROM route_requests WHERE id = $1`, id)
 	if err != nil {
 		return fmt.Errorf("deleting route: %w", err)
 	}
@@ -269,13 +329,13 @@ func findRouteByKey(ctx context.Context, q queryable, method, path string, bodyH
 	var row *sql.Row
 	if bodyHash != nil {
 		row = q.QueryRowContext(ctx, `
-			SELECT `+routeColumns+` FROM mock_routes
-			WHERE method = $1 AND path = $2 AND body_hash = $3 AND enabled = true`,
+			SELECT `+routeColumns+` FROM `+routeJoin+`
+			WHERE rr.method = $1 AND rr.path = $2 AND rr.body_hash = $3 AND rr.enabled = true`,
 			method, path, bodyHash)
 	} else {
 		row = q.QueryRowContext(ctx, `
-			SELECT `+routeColumns+` FROM mock_routes
-			WHERE method = $1 AND path = $2 AND body_hash IS NULL AND enabled = true`,
+			SELECT `+routeColumns+` FROM `+routeJoin+`
+			WHERE rr.method = $1 AND rr.path = $2 AND rr.body_hash IS NULL AND rr.enabled = true`,
 			method, path)
 	}
 	r, err := scanRoute(row)
@@ -289,15 +349,15 @@ func findDisabledRouteByKey(ctx context.Context, q queryable, method, path strin
 	var row *sql.Row
 	if bodyHash != nil {
 		row = q.QueryRowContext(ctx, `
-			SELECT `+routeColumns+` FROM mock_routes
-			WHERE method = $1 AND path = $2 AND body_hash = $3 AND enabled = false
-			ORDER BY updated_at DESC LIMIT 1`,
+			SELECT `+routeColumns+` FROM `+routeJoin+`
+			WHERE rr.method = $1 AND rr.path = $2 AND rr.body_hash = $3 AND rr.enabled = false
+			ORDER BY rr.updated_at DESC LIMIT 1`,
 			method, path, bodyHash)
 	} else {
 		row = q.QueryRowContext(ctx, `
-			SELECT `+routeColumns+` FROM mock_routes
-			WHERE method = $1 AND path = $2 AND body_hash IS NULL AND enabled = false
-			ORDER BY updated_at DESC LIMIT 1`,
+			SELECT `+routeColumns+` FROM `+routeJoin+`
+			WHERE rr.method = $1 AND rr.path = $2 AND rr.body_hash IS NULL AND rr.enabled = false
+			ORDER BY rr.updated_at DESC LIMIT 1`,
 			method, path)
 	}
 	r, err := scanRoute(row)
@@ -309,15 +369,42 @@ func findDisabledRouteByKey(ctx context.Context, q queryable, method, path strin
 
 func createRequestLog(ctx context.Context, q queryable, log *domain.RequestLog) error {
 	_, err := q.ExecContext(ctx, `
-		INSERT INTO request_logs (timestamp, method, path, query_string, original_uri,
-			matched_route_id, response_status, body_match_type, request_headers,
-			request_body, body_truncated)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+		INSERT INTO request_logs (received_at, method, path, query_string, original_request_uri,
+			matched_route_request_id, response_status, body_match_type, request_headers,
+			request_body, request_body_truncated)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11)`,
 		log.Timestamp, log.Method, log.Path, log.QueryString, log.OriginalURI,
 		log.MatchedRouteID, log.ResponseStatus, log.BodyMatchType, log.RequestHeaders,
-		log.RequestBody, log.BodyTruncated,
+		optionalStringBytes(log.RequestBody), log.BodyTruncated,
 	)
 	return err
+}
+
+func scanRequestLog(row interface {
+	Scan(dest ...interface{}) error
+}) (*domain.RequestLog, error) {
+	var l domain.RequestLog
+	var id int64
+	var requestHeaders sql.NullString
+	var requestBody []byte
+
+	err := row.Scan(
+		&id, &l.Timestamp, &l.Method, &l.Path, &l.QueryString, &l.OriginalURI,
+		&l.MatchedRouteID, &l.ResponseStatus, &l.BodyMatchType, &requestHeaders,
+		&requestBody, &l.BodyTruncated,
+	)
+	if err != nil {
+		return nil, err
+	}
+	l.ID = strconv.FormatInt(id, 10)
+	if requestHeaders.Valid {
+		l.RequestHeaders = &requestHeaders.String
+	}
+	if requestBody != nil {
+		s := string(requestBody)
+		l.RequestBody = &s
+	}
+	return &l, nil
 }
 
 func listRequestLogs(ctx context.Context, q queryable, filter domain.LogFilter) ([]domain.RequestLog, error) {
@@ -336,7 +423,7 @@ func listRequestLogs(ctx context.Context, q queryable, filter domain.LogFilter) 
 		argN++
 	}
 	if filter.MatchedRouteID != nil {
-		where = append(where, fmt.Sprintf("matched_route_id = $%d", argN))
+		where = append(where, fmt.Sprintf("matched_route_request_id = $%d", argN))
 		args = append(args, *filter.MatchedRouteID)
 		argN++
 	}
@@ -346,23 +433,23 @@ func listRequestLogs(ctx context.Context, q queryable, filter domain.LogFilter) 
 		argN++
 	}
 	if filter.Since != nil {
-		where = append(where, fmt.Sprintf("timestamp >= $%d", argN))
+		where = append(where, fmt.Sprintf("received_at >= $%d", argN))
 		args = append(args, *filter.Since)
 		argN++
 	}
 	if filter.Until != nil {
-		where = append(where, fmt.Sprintf("timestamp <= $%d", argN))
+		where = append(where, fmt.Sprintf("received_at <= $%d", argN))
 		args = append(args, *filter.Until)
 		argN++
 	}
 
-	query := `SELECT id, timestamp, method, path, query_string, original_uri,
-		matched_route_id, response_status, body_match_type, request_headers,
-		request_body, body_truncated FROM request_logs`
+	query := `SELECT id, received_at, method, path, query_string, original_request_uri,
+		matched_route_request_id, response_status, body_match_type, request_headers::text,
+		request_body, request_body_truncated FROM request_logs`
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
 	}
-	query += " ORDER BY timestamp DESC"
+	query += " ORDER BY received_at DESC"
 
 	limit := filter.Limit
 	if limit <= 0 {
@@ -379,38 +466,28 @@ func listRequestLogs(ctx context.Context, q queryable, filter domain.LogFilter) 
 
 	var logs []domain.RequestLog
 	for rows.Next() {
-		var l domain.RequestLog
-		err := rows.Scan(
-			&l.ID, &l.Timestamp, &l.Method, &l.Path, &l.QueryString, &l.OriginalURI,
-			&l.MatchedRouteID, &l.ResponseStatus, &l.BodyMatchType, &l.RequestHeaders,
-			&l.RequestBody, &l.BodyTruncated,
-		)
+		l, err := scanRequestLog(rows)
 		if err != nil {
 			return nil, fmt.Errorf("scanning request log: %w", err)
 		}
-		logs = append(logs, l)
+		logs = append(logs, *l)
 	}
 	return logs, rows.Err()
 }
 
 func getRequestLog(ctx context.Context, q queryable, id string) (*domain.RequestLog, error) {
 	row := q.QueryRowContext(ctx, `
-		SELECT id, timestamp, method, path, query_string, original_uri,
-			matched_route_id, response_status, body_match_type, request_headers,
-			request_body, body_truncated
+		SELECT id, received_at, method, path, query_string, original_request_uri,
+			matched_route_request_id, response_status, body_match_type, request_headers::text,
+			request_body, request_body_truncated
 		FROM request_logs WHERE id = $1`, id)
 
-	var l domain.RequestLog
-	err := row.Scan(
-		&l.ID, &l.Timestamp, &l.Method, &l.Path, &l.QueryString, &l.OriginalURI,
-		&l.MatchedRouteID, &l.ResponseStatus, &l.BodyMatchType, &l.RequestHeaders,
-		&l.RequestBody, &l.BodyTruncated,
-	)
+	l, err := scanRequestLog(row)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return &l, nil
+	return l, nil
 }

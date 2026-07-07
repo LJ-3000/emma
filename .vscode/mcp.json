@@ -1,0 +1,9 @@
+{
+	"servers": {
+		"my-mcp-server-91fdd0df": {
+			"url": " em-bdda7ad4f42f449e86bb3cb1ace1b5f5.ecs.us-east-1.on.aws",
+			"type": "http"
+		}
+	},
+	"inputs": []
+}

@@ -13,12 +13,20 @@ import (
 )
 
 func main() {
-	cfg, err := config.Load()
-	if err != nil {
-		log.Fatalf("failed to load config: %v", err)
+	//hardcode credentials for now
+	cfg := &config.Config{
+		BindAddr:          ":80",
+		DatabaseURL:       "postgres://agentforceone.cyrssoeoo8qd.us-east-1.rds.amazonaws.com:5432/postgres?sslmode=require",
+		DatabaseUsername:  "postgres",
+		DatabasePassword:  "postgres",
+		LookupMode:        "immediate",
+		MaxMatchBodyBytes: 1048576,
+		MaxBulkRoutes:     500,
+		LogRequestHeaders: true,
+		MaxLogBodyBytes:   1048576,
 	}
 
-	repo, err := postgres.New(cfg.DatabaseURL)
+	repo, err := postgres.New(cfg.DatabaseURL, cfg.DatabaseUsername, cfg.DatabasePassword)
 	if err != nil {
 		log.Fatalf("failed to connect to database: %v", err)
 	}

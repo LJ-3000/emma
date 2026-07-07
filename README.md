@@ -15,10 +15,12 @@ A Go HTTP service backed by PostgreSQL that serves configurable mock API respons
 
 ```bash
 # Set required environment variable
-export MOCKAPI_DATABASE_URL="postgres://user:pass@localhost:5432/emma?sslmode=disable"
+export MOCKAPI_DATABASE_URL="postgres://localhost:5432/emma?sslmode=disable"
+export MOCKAPI_DATABASE_USERNAME="user"
+export MOCKAPI_DATABASE_PASSWORD="pass"
 
 # Run database migration
-psql "$MOCKAPI_DATABASE_URL" -f migrations/001_initial.sql
+PGUSER="$MOCKAPI_DATABASE_USERNAME" PGPASSWORD="$MOCKAPI_DATABASE_PASSWORD" psql "$MOCKAPI_DATABASE_URL" -f migrations/001_initial.sql
 
 # Build and run
 go build -o emma ./cmd/emma
@@ -29,7 +31,9 @@ go build -o emma ./cmd/emma
 
 | Variable | Default | Description |
 |---|---|---|
-| `MOCKAPI_DATABASE_URL` | (required) | PostgreSQL connection string |
+| `MOCKAPI_DATABASE_URL` | (required) | PostgreSQL connection string without credentials |
+| `MOCKAPI_DATABASE_USERNAME` | empty | PostgreSQL username to inject into `MOCKAPI_DATABASE_URL` |
+| `MOCKAPI_DATABASE_PASSWORD` | empty | PostgreSQL password to inject into `MOCKAPI_DATABASE_URL` |
 | `MOCKAPI_BIND_ADDR` | `127.0.0.1:8080` | Server bind address |
 | `MOCKAPI_LOOKUP_MODE` | `immediate` | `immediate` or `cached` |
 | `MOCKAPI_CACHE_TTL` | (required if cached) | Cache TTL (e.g., `30s`, `5m`) |

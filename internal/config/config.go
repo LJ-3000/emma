@@ -10,14 +10,16 @@ import (
 
 // Config holds all service configuration values.
 type Config struct {
-	BindAddr           string
-	DatabaseURL        string
-	LookupMode         string // "immediate" or "cached"
-	CacheTTL           time.Duration
-	MaxMatchBodyBytes  int64
-	MaxBulkRoutes      int
-	LogRequestHeaders  bool
-	MaxLogBodyBytes    int64
+	BindAddr          string
+	DatabaseURL       string
+	DatabaseUsername  string
+	DatabasePassword  string
+	LookupMode        string // "immediate" or "cached"
+	CacheTTL          time.Duration
+	MaxMatchBodyBytes int64
+	MaxBulkRoutes     int
+	LogRequestHeaders bool
+	MaxLogBodyBytes   int64
 }
 
 // Load reads configuration from environment variables with sensible defaults.
@@ -25,6 +27,8 @@ func Load() (*Config, error) {
 	cfg := &Config{
 		BindAddr:          envOr("MOCKAPI_BIND_ADDR", "127.0.0.1:8080"),
 		DatabaseURL:       os.Getenv("MOCKAPI_DATABASE_URL"),
+		DatabaseUsername:  os.Getenv("MOCKAPI_DATABASE_USERNAME"),
+		DatabasePassword:  os.Getenv("MOCKAPI_DATABASE_PASSWORD"),
 		LookupMode:        envOr("MOCKAPI_LOOKUP_MODE", "immediate"),
 		LogRequestHeaders: envOrBool("MOCKAPI_LOG_REQUEST_HEADERS", true),
 	}

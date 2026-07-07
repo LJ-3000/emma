@@ -21,7 +21,9 @@ services:
     ports:
       - "8080:8080"
     environment:
-      MOCKAPI_DATABASE_URL: "postgres://emma:emma@db:5432/emma?sslmode=disable"
+      MOCKAPI_DATABASE_URL: "postgres://db:5432/emma?sslmode=disable"
+      MOCKAPI_DATABASE_USERNAME: "emma"
+      MOCKAPI_DATABASE_PASSWORD: "emma"
       MOCKAPI_BIND_ADDR: "0.0.0.0:8080"
     depends_on:
       db:

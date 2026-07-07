@@ -104,6 +104,10 @@ Resources:
                 Resource:
                   - !ImportValue
                     Fn::Sub: "${EnvironmentName}-DatabaseURLSecretArn"
+                  - !ImportValue
+                    Fn::Sub: "${EnvironmentName}-DatabaseUsernameSecretArn"
+                  - !ImportValue
+                    Fn::Sub: "${EnvironmentName}-DatabasePasswordSecretArn"
 
   TaskRole:
     Type: AWS::IAM::Role
@@ -204,6 +208,14 @@ Resources:
               ValueFrom:
                 !ImportValue
                 Fn::Sub: "${EnvironmentName}-DatabaseURLSecretArn"
+            - Name: MOCKAPI_DATABASE_USERNAME
+              ValueFrom:
+                !ImportValue
+                Fn::Sub: "${EnvironmentName}-DatabaseUsernameSecretArn"
+            - Name: MOCKAPI_DATABASE_PASSWORD
+              ValueFrom:
+                !ImportValue
+                Fn::Sub: "${EnvironmentName}-DatabasePasswordSecretArn"
           LogConfiguration:
             LogDriver: awslogs
             Options:

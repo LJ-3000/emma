@@ -85,13 +85,25 @@ Resources:
     Type: AWS::SecretsManager::Secret
     Properties:
       Name: !Sub "${EnvironmentName}/database-url"
-      Description: EMMA database connection string
+      Description: EMMA database connection string without credentials
       SecretString: !Sub
-        - "postgres://${User}:${Pass}@${Host}:${Port}/emma?sslmode=require"
-        - User: !Ref DBMasterUsername
-          Pass: !Ref DBMasterPassword
-          Host: !GetAtt DBInstance.Endpoint.Address
+        - "postgres://${Host}:${Port}/emma?sslmode=require"
+        - Host: !GetAtt DBInstance.Endpoint.Address
           Port: !GetAtt DBInstance.Endpoint.Port
+
+  DatabaseUsernameSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub "${EnvironmentName}/database-username"
+      Description: EMMA database username
+      SecretString: !Ref DBMasterUsername
+
+  DatabasePasswordSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub "${EnvironmentName}/database-password"
+      Description: EMMA database password
+      SecretString: !Ref DBMasterPassword
 
 Outputs:
   DBEndpoint:
@@ -108,3 +120,13 @@ Outputs:
     Value: !Ref DatabaseURLSecret
     Export:
       Name: !Sub "${EnvironmentName}-DatabaseURLSecretArn"
+
+  DatabaseUsernameSecretArn:
+    Value: !Ref DatabaseUsernameSecret
+    Export:
+      Name: !Sub "${EnvironmentName}-DatabaseUsernameSecretArn"
+
+  DatabasePasswordSecretArn:
+    Value: !Ref DatabasePasswordSecret
+    Export:
+      Name: !Sub "${EnvironmentName}-DatabasePasswordSecretArn"

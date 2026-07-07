@@ -7,7 +7,11 @@ import (
 
 func TestLoadDefaults(t *testing.T) {
 	os.Setenv("MOCKAPI_DATABASE_URL", "postgres://localhost:5432/emma_test")
+	os.Setenv("MOCKAPI_DATABASE_USERNAME", "emma")
+	os.Setenv("MOCKAPI_DATABASE_PASSWORD", "secret")
 	defer os.Unsetenv("MOCKAPI_DATABASE_URL")
+	defer os.Unsetenv("MOCKAPI_DATABASE_USERNAME")
+	defer os.Unsetenv("MOCKAPI_DATABASE_PASSWORD")
 
 	cfg, err := Load()
 	if err != nil {
@@ -19,6 +23,12 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.LookupMode != "immediate" {
 		t.Errorf("LookupMode = %q, want immediate", cfg.LookupMode)
+	}
+	if cfg.DatabaseUsername != "emma" {
+		t.Errorf("DatabaseUsername = %q, want emma", cfg.DatabaseUsername)
+	}
+	if cfg.DatabasePassword != "secret" {
+		t.Errorf("DatabasePassword = %q, want secret", cfg.DatabasePassword)
 	}
 	if cfg.MaxMatchBodyBytes != 1048576 {
 		t.Errorf("MaxMatchBodyBytes = %d, want 1048576", cfg.MaxMatchBodyBytes)
